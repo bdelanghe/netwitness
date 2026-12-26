@@ -55,6 +55,7 @@ Domains already known cost nothing.
 """
 from __future__ import annotations
 
+import fcntl
 import glob
 import json
 import os
@@ -76,6 +77,7 @@ KNOWN = Path(os.environ.get("WEB_ENTITIES_KNOWN", Path(__file__).with_name("know
 INTERVAL = int(os.environ.get("WEB_ENTITIES_INTERVAL", "900"))
 REFRESH_DAYS = 30
 RDAP_DELAY = 1.0
+SAVE_EVERY = 10  # domains resolved between saves: a run stopped at logout keeps what it learned
 UA = "web-entities/1 (bdelanghe/home; personal machine telemetry)"
 
 # Offline suffix list: no fetch at import, the snapshot shipped with the
@@ -442,6 +444,18 @@ def _lines(pattern: str, since: float):
                     yield d
 
 
+def _captured_since(since: float) -> bool:
+    """Whether zeek touched any of the logs read here since the cursor."""
+    for pattern in ("ssl*.log", "dns*.log", "conn*.log"):
+        for p in glob.glob(str(ZEEK / pattern)):
+            try:
+                if os.path.getmtime(p) >= since:
+                    return True
+            except OSError:  # rotated or pruned meanwhile
+                continue
+    return False
+
+
 def collect(since: float, until: float):
     """(registrable -> {host: ip}), and per-interval counters."""
     hosts: dict[str, dict[str, str]] = defaultdict(dict)
@@ -487,7 +501,18 @@ def _replace(p: Path, text: str) -> None:
 
 
 def main() -> int:
+    """One run at a time: the timer's run and one by hand would each write the same intervals."""
     STATE.mkdir(parents=True, exist_ok=True)
+    with open(STATE / "lock", "w") as lock:
+        try:
+            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            print("web-entities: another run is at work; this one did nothing", file=sys.stderr)
+            return 0
+        return _roll_up()
+
+
+def _roll_up() -> int:
     ents_p, out_p, cur_p = STATE / "entities.json", STATE / "web-entities.jsonl", STATE / "cursor"
     entities = json.loads(ents_p.read_text()) if ents_p.exists() else {}
     known = {k: v for k, v in (json.loads(KNOWN.read_text()) if KNOWN.exists() else {}).items() if not k.startswith("_")}
@@ -498,6 +523,9 @@ def main() -> int:
         return 0
 
     hosts, buckets = collect(since, until)
+    if not _captured_since(since):
+        print(f"web-entities: no zeek log was written since {since:.0f}: this is not a quiet interval but an unseen one, "
+              "unless the machine was off; is zeek-capture running?", file=sys.stderr)
     ip_cache: dict = {}
     now = time.time()
     fresh = 0
@@ -508,6 +536,8 @@ def main() -> int:
         # Over the old record, so a refresh keeps first_seen.
         entities[r] = {**(cur or {}), **resolve(r, {h: ip for h, ip in hs.items() if ip} or hs, known, ip_cache)}
         fresh += 1
+        if fresh % SAVE_EVERY == 0:
+            _replace(ents_p, json.dumps(entities, indent=1, sort_keys=True))
     for r in hosts:
         entities[r]["last_seen"] = now
         entities[r].setdefault("first_seen", now)
