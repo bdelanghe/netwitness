@@ -48,9 +48,11 @@ STATE   $WEB_ENTITIES_STATE (default ~/.local/state/web-entities)
 ZEEK    $ZEEK_STATE (default ~/.local/state/zeek)
 KNOWN   $WEB_ENTITIES_KNOWN (default: known.json beside this file)
 
-Network use per NEW domain: one TLS connect for the certificate, one or two
-RDAP requests (rdap.org bootstrap, then the registrar), one DNS query for
-_dmarc, one RDAP request per new IP. Entries refresh after 30 days.
+Network use per NEW domain: one TLS connect for the certificate, robots.txt
+and, where it allows, the home page, one or two RDAP requests (rdap.org
+bootstrap, then the registrar), one DNS query for _dmarc, one RDAP request
+per new IP. The HTTP requests carry the agent string "netwitness/1".
+Entries refresh after 30 days.
 Domains already known cost nothing.
 """
 from __future__ import annotations
@@ -78,7 +80,7 @@ INTERVAL = int(os.environ.get("WEB_ENTITIES_INTERVAL", "900"))
 REFRESH_DAYS = 30
 RDAP_DELAY = 1.0
 SAVE_EVERY = 10  # domains resolved between saves: a run stopped at logout keeps what it learned
-UA = "web-entities/1 (bdelanghe/home; personal machine telemetry)"
+UA = "netwitness/1"  # sent from every user's machine: the program, never a person
 
 # Offline suffix list: no fetch at import, the snapshot shipped with the
 # package is the authority. The agent runs on a timer; it must not block.

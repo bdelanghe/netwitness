@@ -12,6 +12,11 @@ Capture needs `/dev/bpf*` readable (a root launchd daemon in the system layer, e
 nix-darwin equivalent). zeek defaults to brew's (`capture.zeekBin`): nixpkgs' zeek 7.2.2 segfaulted on aarch64-darwin.
 HTTP/3 is UDP 443 — the filters use `port 443`, not `tcp port 443`.
 
+`entities` sends requests of its own, for each new domain and again after 30 days: to the domain's server a TLS connection
+for the certificate, then robots.txt and, where that allows it, the home page; to RDAP (rdap.org, the registry it points to,
+the registrar) the domain and the server's address; and one DNS query for `_dmarc`. The HTTP requests carry the agent string
+`netwitness/1`, which names no person, but each server sees the address you connect from.
+
 ```nix
 inputs.netwitness = { url = "github:bdelanghe/netwitness"; inputs.nixpkgs.follows = "nixpkgs"; inputs.home-manager.follows = "home-manager"; };
 # modules = [ netwitness.homeManagerModules.default ];
