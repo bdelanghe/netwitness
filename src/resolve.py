@@ -48,13 +48,16 @@ STATE   $WEB_ENTITIES_STATE (default ~/.local/state/web-entities)
 ZEEK    $ZEEK_STATE (default ~/.local/state/zeek)
 KNOWN   $WEB_ENTITIES_KNOWN (default: known.json beside this file)
 
-Network use per NEW domain: one TLS connect for the certificate, one or two
-RDAP requests (rdap.org bootstrap, then the registrar), one DNS query for
-_dmarc, one RDAP request per new IP. Entries refresh after 30 days.
+Network use per NEW domain: one TLS connect for the certificate, robots.txt
+and, where it allows, the home page, one or two RDAP requests (rdap.org
+bootstrap, then the registrar), one DNS query for _dmarc, one RDAP request
+per new IP. The HTTP requests carry the agent string "netwitness/1".
+Entries refresh after 30 days.
 Domains already known cost nothing.
 """
 from __future__ import annotations
 
+import fcntl
 import glob
 import json
 import os
@@ -76,7 +79,8 @@ KNOWN = Path(os.environ.get("WEB_ENTITIES_KNOWN", Path(__file__).with_name("know
 INTERVAL = int(os.environ.get("WEB_ENTITIES_INTERVAL", "900"))
 REFRESH_DAYS = 30
 RDAP_DELAY = 1.0
-UA = "web-entities/1 (bdelanghe/home; personal machine telemetry)"
+SAVE_EVERY = 10  # domains resolved between saves: a run stopped at logout keeps what it learned
+UA = "netwitness/1"  # sent from every user's machine: the program, never a person
 
 # Offline suffix list: no fetch at import, the snapshot shipped with the
 # package is the authority. The agent runs on a timer; it must not block.
@@ -136,12 +140,12 @@ def _san_matches(host: str, sans: list[str]) -> bool:
 
 def cert_org(host: str) -> str | None:
     """Subject O= of the certificate the server presents for this SNI — but
-    only when the certificate is actually for this host. Connecting by name,
-    not by the captured address: a relay or CDN address answers for many
-    names, and a certificate that does not cover the host is somebody else's."""
-    ctx = ssl.create_default_context()
-    ctx.check_hostname = False
-    ctx.verify_mode = ssl.CERT_NONE
+    only when a trusted CA vouches for it and it is actually for this host.
+    Anyone can sign a certificate that says O=Apple Inc.; one that does not
+    verify is no evidence. Connecting by name, not by the captured address: a
+    relay or CDN address answers for many names, and a certificate that does
+    not cover the host is somebody else's."""
+    ctx = ssl.create_default_context()  # verifies the chain and the host name
     try:
         with socket.create_connection((host, 443), timeout=5) as s:
             with ctx.wrap_socket(s, server_hostname=host) as t:
@@ -442,6 +446,18 @@ def _lines(pattern: str, since: float):
                     yield d
 
 
+def _captured_since(since: float) -> bool:
+    """Whether zeek touched any of the logs read here since the cursor."""
+    for pattern in ("ssl*.log", "dns*.log", "conn*.log"):
+        for p in glob.glob(str(ZEEK / pattern)):
+            try:
+                if os.path.getmtime(p) >= since:
+                    return True
+            except OSError:  # rotated or pruned meanwhile
+                continue
+    return False
+
+
 def collect(since: float, until: float):
     """(registrable -> {host: ip}), and per-interval counters."""
     hosts: dict[str, dict[str, str]] = defaultdict(dict)
@@ -487,7 +503,18 @@ def _replace(p: Path, text: str) -> None:
 
 
 def main() -> int:
+    """One run at a time: the timer's run and one by hand would each write the same intervals."""
     STATE.mkdir(parents=True, exist_ok=True)
+    with open(STATE / "lock", "w") as lock:
+        try:
+            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            print("web-entities: another run is at work; this one did nothing", file=sys.stderr)
+            return 0
+        return _roll_up()
+
+
+def _roll_up() -> int:
     ents_p, out_p, cur_p = STATE / "entities.json", STATE / "web-entities.jsonl", STATE / "cursor"
     entities = json.loads(ents_p.read_text()) if ents_p.exists() else {}
     known = {k: v for k, v in (json.loads(KNOWN.read_text()) if KNOWN.exists() else {}).items() if not k.startswith("_")}
@@ -498,6 +525,9 @@ def main() -> int:
         return 0
 
     hosts, buckets = collect(since, until)
+    if not _captured_since(since):
+        print(f"web-entities: no zeek log was written since {since:.0f}: this is not a quiet interval but an unseen one, "
+              "unless the machine was off; is zeek-capture running?", file=sys.stderr)
     ip_cache: dict = {}
     now = time.time()
     fresh = 0
@@ -508,6 +538,8 @@ def main() -> int:
         # Over the old record, so a refresh keeps first_seen.
         entities[r] = {**(cur or {}), **resolve(r, {h: ip for h, ip in hs.items() if ip} or hs, known, ip_cache)}
         fresh += 1
+        if fresh % SAVE_EVERY == 0:
+            _replace(ents_p, json.dumps(entities, indent=1, sort_keys=True))
     for r in hosts:
         entities[r]["last_seen"] = now
         entities[r].setdefault("first_seen", now)
