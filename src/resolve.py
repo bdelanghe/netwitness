@@ -140,12 +140,12 @@ def _san_matches(host: str, sans: list[str]) -> bool:
 
 def cert_org(host: str) -> str | None:
     """Subject O= of the certificate the server presents for this SNI — but
-    only when the certificate is actually for this host. Connecting by name,
-    not by the captured address: a relay or CDN address answers for many
-    names, and a certificate that does not cover the host is somebody else's."""
-    ctx = ssl.create_default_context()
-    ctx.check_hostname = False
-    ctx.verify_mode = ssl.CERT_NONE
+    only when a trusted CA vouches for it and it is actually for this host.
+    Anyone can sign a certificate that says O=Apple Inc.; one that does not
+    verify is no evidence. Connecting by name, not by the captured address: a
+    relay or CDN address answers for many names, and a certificate that does
+    not cover the host is somebody else's."""
+    ctx = ssl.create_default_context()  # verifies the chain and the host name
     try:
         with socket.create_connection((host, 443), timeout=5) as s:
             with ctx.wrap_socket(s, server_hostname=host) as t:
